@@ -239,7 +239,6 @@
       box-shadow: none;
     }
 
-    .export-hint,
     .status {
       margin: 0;
       color: var(--muted);
@@ -459,6 +458,15 @@
       font-size: 13px;
     }
 
+    td.adjuvant-chemo, td.adjuvant-chemo:hover {
+      background: #e5f1df;
+      color: var(--text);
+    }
+
+    .holiday-list { display: grid; gap: 8px; }
+    .holiday-item { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .holiday-item button { min-width: 0; padding: 6px 14px; }
+
     .day-label {
       display: inline-block;
       margin-top: 4px;
@@ -550,6 +558,16 @@
         <input type="date" id="startDate">
       </div>
 
+      <div class="field field-wide" id="rtHolidaysField">
+        <label for="rtHolidayDate">Radiation Therapy Holidays</label>
+        <div class="field-split">
+          <input type="date" id="rtHolidayDate">
+          <button type="button" class="secondary-button" onclick="addRtHoliday()">Add holiday</button>
+        </div>
+        <p class="status">RT pauses on these dates; daily TMZ continues through the 30th RT session.</p>
+        <div id="rtHolidayList" class="holiday-list" aria-live="polite"></div>
+      </div>
+
       <div class="field">
         <label>Height</label>
         <div class="unit-toggle">
@@ -594,7 +612,7 @@
     <div class="button-row">
       <button type="button" onclick="generate()">Generate Planner</button>
       <button type="button" id="downloadPrintableBtn" class="secondary-button" onclick="downloadPrintablePdf()" disabled>Download as PDF</button>
-      <p class="export-hint">Downloads the current planner as a PDF.</p>
+      <button type="button" class="secondary-button" onclick="window.open('https://elizermmontemayor-prog.github.io/carELInk/', '_blank', 'noopener,noreferrer')">Order Medications</button>
       <p class="status" id="status"></p>
     </div>
   </section>
@@ -642,6 +660,7 @@
 <script src="./html2canvas.min.js"></script>
 <script>
 const ADJUVANT_CYCLES = 12;
+let rtHolidays = new Set();
 let heightUnit = "cm";
 let weightUnit = "kg";
 let plannerGenerated = false;
@@ -649,6 +668,71 @@ let currentModel = null;
 let cycleAnswers = Array(ADJUVANT_CYCLES).fill(null);
 let cycleOverrides = Array(ADJUVANT_CYCLES).fill(null);
 let selectingCycleIndex = null;
+
+function dateKey(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function calendarDayDifference(end, start) {
+  return Math.round((Date.UTC(end.getFullYear(), end.getMonth(), end.getDate()) - Date.UTC(start.getFullYear(), start.getMonth(), start.getDate())) / 86400000);
+}
+
+function buildRtSchedule(start, holidays) {
+  const sessions = new Set();
+  let date = normalizeDate(start);
+  while (sessions.size < 30) {
+    if (date.getDay() !== 0 && date.getDay() !== 6 && !holidays.has(dateKey(date))) {
+      sessions.add(dateKey(date));
+    }
+    if (sessions.size === 30) break;
+    date = addDays(date, 1);
+  }
+  return { sessions, end: date, days: calendarDayDifference(date, start) + 1 };
+}
+
+function renderRtHolidays() {
+  rtHolidayList.replaceChildren();
+  [...rtHolidays].sort().forEach(value => {
+    const item = document.createElement("div");
+    item.className = "holiday-item";
+    const label = document.createElement("span");
+    label.textContent = formatDate(parseDateValue(value));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "secondary-button";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", `Remove holiday ${label.textContent}`);
+    remove.onclick = () => {
+      rtHolidays.delete(value);
+      renderRtHolidays();
+      updateHolidayPlan();
+    };
+    item.append(label, remove);
+    rtHolidayList.appendChild(item);
+  });
+}
+
+function updateHolidayPlan() {
+  resetCycleChecker();
+  if (currentModel) generate();
+  else {
+    plannerGenerated = false;
+    downloadPrintableBtn.disabled = true;
+    setStatus("");
+  }
+}
+
+function addRtHoliday() {
+  if (!includeConcomitant.checked) return;
+  if (!rtHolidayDate.value || !rtHolidayDate.validity.valid) {
+    setStatus("Choose a valid radiation therapy holiday date.", true);
+    return;
+  }
+  rtHolidays.add(rtHolidayDate.value);
+  rtHolidayDate.value = "";
+  renderRtHolidays();
+  updateHolidayPlan();
+}
 
 function parseNumber(value) {
   const num = Number(value);
@@ -858,14 +942,16 @@ function buildModel() {
   }
 
   const bsa = Math.round(computeBsa(weightKg, heightCm) * 100) / 100;
-  const concomitantEnd = includeCon ? addDays(start, 41) : null;
+  const rtSchedule = includeCon ? buildRtSchedule(start, rtHolidays) : null;
+  const concomitantEnd = rtSchedule?.end || null;
+  const concomitantDays = rtSchedule?.days || 0;
   const cycle1Start = includeCon ? addDays(concomitantEnd, 28) : start;
   const plannedAdjuvantStarts = Array.from({ length: ADJUVANT_CYCLES }, (_, index) => addDays(cycle1Start, index * 28));
 
   const cycleSchedule = buildCycleSchedule(plannedAdjuvantStarts);
   const adjuvantStarts = cycleSchedule.map(cycle => cycle.actualStart);
 
-  const conPhase = includeCon ? phaseDose(bsa, 75, 42) : null;
+  const conPhase = includeCon ? phaseDose(bsa, 75, concomitantDays) : null;
   const adj1Phase = phaseDose(bsa, 150, 5);
   const adj2Phase = phaseDose(bsa, 200, (ADJUVANT_CYCLES - 1) * 5);
 
@@ -876,6 +962,8 @@ function buildModel() {
     includeCon,
     start,
     concomitantEnd,
+    concomitantDays,
+    rtSessions: rtSchedule?.sessions || new Set(),
     cycle1Start,
     plannedAdjuvantStarts,
     cycleSchedule,
@@ -892,7 +980,7 @@ function buildModel() {
 function cycleInfoForDate(date, starts) {
   const cellDate = normalizeDate(date);
   for (let i = 0; i < starts.length; i += 1) {
-    const diff = Math.floor((cellDate - starts[i]) / 86400000);
+    const diff = calendarDayDifference(cellDate, starts[i]);
     if (diff >= 0 && diff < 28) {
       return { cycle: i + 1, day: diff + 1, start: starts[i] };
     }
@@ -1073,11 +1161,11 @@ function generateCalendar(start, totalDays, type, model) {
       if (dayOfWeek === 0 || dayOfWeek === 6) cell.classList.add("weekend");
 
       if (type === "con") {
-        const diff = Math.floor((cellDate - model.start) / 86400000);
-        if (diff >= 0 && diff < 42) {
+        const diff = calendarDayDifference(cellDate, model.start);
+        if (diff >= 0 && diff < model.concomitantDays) {
           cell.classList.add("chemo");
           html += `<br><span class="day-label">Day ${diff + 1}</span>`;
-          html += dayOfWeek !== 0 && dayOfWeek !== 6
+          html += model.rtSessions.has(dateKey(cellDate))
             ? `<span class="day-event">RT + TMZ</span>`
             : `<span class="day-event">TMZ only</span>`;
         }
@@ -1087,7 +1175,7 @@ function generateCalendar(start, totalDays, type, model) {
         const info = cycleInfoForDate(cellDate, model.adjuvantStarts);
         if (info) {
           html += `<br><span class="day-label">C${info.cycle} D${info.day}</span>`;
-          if (info.day <= 5) cell.classList.add("chemo");
+          if (info.day <= 5) cell.classList.add("chemo", "adjuvant-chemo");
           if (info.day === 1) {
             cell.classList.add("cycle-start");
             if (model.cycleSchedule[info.cycle - 1]?.startedOnTime === false) cell.classList.add("adjusted-start");
@@ -1145,6 +1233,8 @@ Weight: ${model.weightKg.toFixed(1)} kg
 
 Dose: ${con.patientDose} mg (${con.perDay[100]}x100mg + ${con.perDay[20]}x20mg)
 Dates: ${formatRange(model.start, model.concomitantEnd)}
+RT: ${model.rtSessions.size} sessions
+TMZ: ${model.concomitantDays} days
 
 TOTAL:
 100mg: ${con.totalCaps[100]} caps (${boxes(con.totalCaps[100])} boxes)
@@ -1205,7 +1295,7 @@ function generate() {
     renderDoseSummary(model);
 
     if (model.includeCon) {
-      conCalendar.appendChild(generateCalendar(model.start, 42, "con", model));
+      conCalendar.appendChild(generateCalendar(model.start, model.concomitantDays, "con", model));
     }
 
     const finalCycleStart = model.adjuvantStarts[model.adjuvantStarts.length - 1];
@@ -1214,7 +1304,7 @@ function generate() {
 
     plannerGenerated = true;
     downloadPrintableBtn.disabled = false;
-    setStatus(`Planner generated for ${model.name}.`);
+    setStatus("");
   } catch (error) {
     plannerGenerated = false;
     downloadPrintableBtn.disabled = true;
@@ -1625,6 +1715,16 @@ function syncConcomitantOption() {
   startDateLabel.textContent = includeConcomitant.checked
     ? "Concomitant phase start date"
     : "Adjuvant cycle 1 start date";
+  rtHolidaysField.hidden = !includeConcomitant.checked;
+  rtHolidayDate.disabled = !includeConcomitant.checked;
+  if (!includeConcomitant.checked) {
+    rtHolidays.clear();
+    rtHolidayDate.value = "";
+    renderRtHolidays();
+    conCalendar.innerHTML = "";
+    conDose.innerText = "";
+    conTiming.innerText = "";
+  }
   rtTimeField.hidden = !includeConcomitant.checked;
   conSection.hidden = !includeConcomitant.checked;
 }
@@ -1653,12 +1753,16 @@ function loadSample() {
 includeConcomitant.addEventListener("change", () => {
   resetCycleChecker();
   syncConcomitantOption();
-  plannerGenerated = false;
-  downloadPrintableBtn.disabled = true;
+  if (currentModel) generate();
+  else {
+    plannerGenerated = false;
+    downloadPrintableBtn.disabled = true;
+  }
 });
 
 document.querySelectorAll("input, select").forEach(input => {
   input.addEventListener("input", () => {
+    if (input.id === "rtHolidayDate") return;
     resetCycleChecker();
     plannerGenerated = false;
     downloadPrintableBtn.disabled = true;
