@@ -528,6 +528,14 @@
 
   <section class="card setup-card">
     <div class="input-grid">
+      <div class="field field-wide">
+        <label>Protocol template</label>
+        <div class="unit-toggle" role="group" aria-label="Protocol template">
+          <button type="button" class="toggle-chip" data-protocol="catnon" aria-pressed="false" onclick="applyProtocol('catnon')">CATNON</button>
+          <button type="button" class="toggle-chip" data-protocol="stupp12" aria-pressed="false" onclick="applyProtocol('stupp12')">STUPP12 (GEINO 14-01)</button>
+          <button type="button" class="toggle-chip" data-protocol="perry" aria-pressed="false" onclick="applyProtocol('perry')">Perry Protocol</button>
+        </div>
+      </div>
       <div class="field">
         <label for="patientName">Name</label>
         <input type="text" id="patientName" placeholder="Patient name">
@@ -558,13 +566,17 @@
         <input type="date" id="startDate">
       </div>
 
+      <div class="field" id="rtFractionsField">
+        <label for="rtFractions">RT fractions</label>
+        <input type="number" id="rtFractions" min="1" step="1" value="30">
+      </div>
+
       <div class="field field-wide" id="rtHolidaysField">
         <label for="rtHolidayDate">Radiation Therapy Holidays</label>
         <div class="field-split">
           <input type="date" id="rtHolidayDate">
           <button type="button" class="secondary-button" onclick="addRtHoliday()">Add holiday</button>
         </div>
-        <p class="status">RT pauses on these dates; daily TMZ continues through the 30th RT session.</p>
         <div id="rtHolidayList" class="holiday-list" aria-live="polite"></div>
       </div>
 
@@ -677,14 +689,17 @@ function calendarDayDifference(end, start) {
   return Math.round((Date.UTC(end.getFullYear(), end.getMonth(), end.getDate()) - Date.UTC(start.getFullYear(), start.getMonth(), start.getDate())) / 86400000);
 }
 
-function buildRtSchedule(start, holidays) {
+function buildRtSchedule(start, holidays, fractions = 30) {
+  if (!Number.isSafeInteger(fractions) || fractions < 1) {
+    throw new Error("Enter a positive whole number of RT fractions.");
+  }
   const sessions = new Set();
   let date = normalizeDate(start);
-  while (sessions.size < 30) {
+  while (sessions.size < fractions) {
     if (date.getDay() !== 0 && date.getDay() !== 6 && !holidays.has(dateKey(date))) {
       sessions.add(dateKey(date));
     }
-    if (sessions.size === 30) break;
+    if (sessions.size === fractions) break;
     date = addDays(date, 1);
   }
   return { sessions, end: date, days: calendarDayDifference(date, start) + 1 };
@@ -942,7 +957,7 @@ function buildModel() {
   }
 
   const bsa = Math.round(computeBsa(weightKg, heightCm) * 100) / 100;
-  const rtSchedule = includeCon ? buildRtSchedule(start, rtHolidays) : null;
+  const rtSchedule = includeCon ? buildRtSchedule(start, rtHolidays, Number(rtFractions.value)) : null;
   const concomitantEnd = rtSchedule?.end || null;
   const concomitantDays = rtSchedule?.days || 0;
   const cycle1Start = includeCon ? addDays(concomitantEnd, 28) : start;
@@ -1711,7 +1726,28 @@ async function downloadPrintablePdf() {
   }
 }
 
+function applyProtocol(protocol) {
+  document.querySelectorAll("[data-protocol]").forEach(button => {
+    const selected = button.dataset.protocol === protocol;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
+  includeConcomitant.checked = protocol !== "catnon";
+  if (protocol === "stupp12") rtFractions.value = "30";
+  if (protocol === "perry") rtFractions.value = "15";
+  resetCycleChecker();
+  syncConcomitantOption();
+  if (currentModel) generate();
+  else {
+    plannerGenerated = false;
+    downloadPrintableBtn.disabled = true;
+    setStatus("");
+  }
+}
+
 function syncConcomitantOption() {
+  rtFractionsField.hidden = !includeConcomitant.checked;
+  rtFractions.disabled = !includeConcomitant.checked;
   startDateLabel.textContent = includeConcomitant.checked
     ? "Concomitant phase start date"
     : "Adjuvant cycle 1 start date";
@@ -1740,6 +1776,7 @@ function loadSample() {
   age.value = "46";
   sex.value = "M";
   includeConcomitant.checked = true;
+  rtFractions.value = "30";
   startDate.value = todayInputValue();
   height.value = "169";
   weight.value = "81";
